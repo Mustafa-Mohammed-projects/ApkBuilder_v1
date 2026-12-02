@@ -1,0 +1,78 @@
+name: Build Toolchain ZIP
+on:
+  workflow_dispatch:
+    inputs:
+      jdk_url:
+        description: "رابط JDK متوافق مع أندرويد (zip / tar.gz / tar.xz / deb) - اختياري"
+        required: false
+        default: ""
+      gradle_version:
+        default: "8.7"
+      platform:
+        default: "34"
+      build_tools:
+        default: "34.0.0"
+permissions:
+  contents: write
+jobs:
+  toolchain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Gradle
+        env:
+          GV: ${{ inputs.gradle_version }}
+        run: |
+          mkdir -p tc/sdk/platforms tc/sdk/build-tools
+          curl -fsSL -o g.zip "https://services.gradle.org/distributions/gradle-$GV-bin.zip"
+          unzip -q g.zip
+          mv "gradle-$GV" tc/gradle
+
+      - name: Android SDK (platform + build-tools)
+        env:
+          PLAT: ${{ inputs.platform }}
+          BT: ${{ inputs.build_tools }}
+        run: |
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SM" --licenses > /dev/null || true
+          "$SM" --install "platforms;android-$PLAT" "build-tools;$BT"
+          cp -r "$ANDROID_HOME/platforms/android-$PLAT" tc/sdk/platforms/
+          cp -r "$ANDROID_HOME/build-tools/$BT" tc/sdk/build-tools/
+
+      - name: ARM64 tools (aapt2, zipalign, ...)
+        env:
+          BT: ${{ inputs.build_tools }}
+        run: |
+          curl -fsSL -L -o a.zip "https://github.com/lzhiyong/android-sdk-tools/releases/download/35.0.2/android-sdk-tools-static-aarch64.zip"
+          unzip -q a.zip -d arm
+          cp -f arm/build-tools/* "tc/sdk/build-tools/$BT/"
+
+      - name: JDK (اختياري)
+        if: ${{ inputs.jdk_url != '' }}
+        env:
+          JDK_URL: ${{ inputs.jdk_url }}
+        run: |
+          mkdir j && cd j
+          curl -fsSL -L -o f "$JDK_URL"
+          case "$JDK_URL" in
+            *.zip) unzip -q f ;;
+            *.deb) ar x f && tar xf data.tar.* ;;
+            *) tar xf f ;;
+          esac
+          J=$(find . -path '*/bin/java' | head -1)
+          [ -n "$J" ] || { echo "bin/java not found"; exit 1; }
+          mv "$(dirname "$(dirname "$J")")" ../tc/jdk
+
+      - name: Package
+        run: |
+          [ -d tc/jdk ] || echo "::warning::لا يوجد JDK داخل الحزمة"
+          cd tc && zip -qry ../toolchain.zip .
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "toolchain-${{ github.run_number }}" toolchain.zip \
+            --repo "${{ github.repository }}" \
+            --title "Toolchain ${{ github.run_number }}" \
+            --notes "jdk/ gradle/ sdk/ for APK Builder"
+          echo "https://github.com/${{ github.repository }}/releases/download/toolchain-${{ github.run_number }}/toolchain.zip"
